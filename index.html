@@ -257,7 +257,7 @@ table.board td.r,table.board th.r{text-align:right;font-variant-numeric:tabular-
 
 <script>
 "use strict";
-var VERSION = "v2026.12.29.1";
+var VERSION = "v2026.12.29.2";
 var MAX_PLAYERS = 8;
 function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,function(c){
@@ -410,11 +410,30 @@ var SIZE_OPTS=[
   {v:"s",t:"細",s:"9×9"},{v:"m",t:"中",s:"13×13"},
   {v:"l",t:"大",s:"17×17"},{v:"grow",t:"逐漸變大",s:"逐局加大"}
 ];
-var FRUIT_OPTS=[
-  {v:"must", t:"食齊先開門", s:"香蕉橙蘋果食齊"},
-  {v:"bonus",t:"食到減時間", s:"每樣減 5 秒"},
-  {v:"none", t:"冇生果",     s:"純鬥快"}
-];
+/* Bonus seconds scale with maze size, so a fruit is worth a similar
+   share of the run on every board (flat minus 5s floored most small
+   9x9 finishes at 1.0s): 9x9/11x11 minus 2s, 13x13/15x15 minus 3s,
+   17x17/19x19 minus 5s. "Grow" follows the current round's size.
+   Every place that scores, displays or balances bonus mode reads the
+   seconds from here, so they can never disagree. */
+var BUG_SPEED=4.1; /* cells per second (movement code uses this too) */
+function bonusSecondsForSize(n){
+  if(n<=11) return 2;
+  if(n<=15) return 3;
+  return 5;
+}
+function bonusMsForSize(n){ return bonusSecondsForSize(n)*1000; }
+function bonusFruitCells(n){ return bonusSecondsForSize(n)*BUG_SPEED; }
+function fruitOpts(sizeKey){
+  var bonusSub=(sizeKey==="grow")
+    ? "跟大細減 2/3/5 秒"
+    : "每樣減 "+bonusSecondsForSize(mazeSizeFor({size:sizeKey},1))+" 秒";
+  return [
+    {v:"must", t:"食齊先開門", s:"香蕉橙蘋果食齊"},
+    {v:"bonus",t:"食到減時間", s:bonusSub},
+    {v:"none", t:"冇生果",     s:"純鬥快"}
+  ];
+}
 function defaultSettings(){ return { mode:"arena", size:"m", fruit:"must", rounds:3 }; }
 function mazeSizeFor(settings,round){
   if(settings.size==="s") return 9;
@@ -607,8 +626,9 @@ function startCellFor(mode,n){
      must mode:  start -> own 3 fruits (best order) -> own door
      bonus mode: actual fastest finish, fruits included — the best
                  subset/order of own fruits to eat on the way to the
-                 own door, each fruit worth minus 5 seconds
-                 (BONUS_FRUIT_CELLS cells at full speed). Eating
+                 own door, each fruit worth minus the bonus
+                 seconds for this maze size (bonusFruitCells(n)
+                 cells at full speed). Eating
                  nothing is one of the options, so a fruit placed
                  far off a player's route simply does not count.
      none mode:  start -> own door
@@ -670,20 +690,20 @@ function arenaRouteLength(AP,n,startIdx,f,doorIdx){
   }
   return best;
 }
-/* Bonus mode: one fruit is minus 5 seconds; at the bug's top speed
-   (BUG_SPEED 4.1 cells/second, keep the two in step) that is 20.5
+/* Bonus mode: one fruit is minus bonusSecondsForSize(n) seconds
+   (2s on 9x9/11x11, 3s on 13x13/15x15, 5s on 17x17/19x19); at the
+   bug's top speed (BUG_SPEED cells/second) that is bonusFruitCells(n)
    cells of route. A player's actual fastest finish, in cells, is
    the best over eating none / any subset of their own three fruits
-   in any order on the way to their door, minus 20.5 per fruit.
+   in any order on the way to their door, minus that per fruit.
    With wantK, returns [cells, fruits eaten in that best plan]. */
-var BONUS_FRUIT_CELLS=20.5;
 function arenaBonusValue(AP,n,startIdx,f,doorIdx,wantK){
   var N=n*n,best=AP[startIdx*N+doorIdx],bestK=0,v;
   var s0=AP[startIdx*N+f[0]],s1=AP[startIdx*N+f[1]],s2=AP[startIdx*N+f[2]];
   var d0=AP[f[0]*N+doorIdx],d1=AP[f[1]*N+doorIdx],d2=AP[f[2]*N+doorIdx];
   var p01=AP[f[0]*N+f[1]],p02=AP[f[0]*N+f[2]],p10=AP[f[1]*N+f[0]];
   var p12=AP[f[1]*N+f[2]],p20=AP[f[2]*N+f[0]],p21=AP[f[2]*N+f[1]];
-  var B=BONUS_FRUIT_CELLS;
+  var B=bonusFruitCells(n);
   v=s0+d0-B;   if(v<best){best=v;bestK=1;}
   v=s1+d1-B;   if(v<best){best=v;bestK=1;}
   v=s2+d2-B;   if(v<best){best=v;bestK=1;}
@@ -882,6 +902,7 @@ function balancedArenaLayout(n,seed,fruitMode,count){
      out, not beside the start or the owner's door, doors near their
      original spots). */
   var bonusMode=(fruitMode==="bonus");
+  var bonusCells=bonusFruitCells(n);
   var xs=[],ys=[];
   for(i=0;i<N;i++){xs.push(i%n);ys.push((i/n)|0);}
   function man(a,b){return Math.abs(xs[a]-xs[b])+Math.abs(ys[a]-ys[b]);}
@@ -1023,7 +1044,7 @@ function balancedArenaLayout(n,seed,fruitMode,count){
       /* bonus mode: a fruit off the owner's best plan changes
          nothing when moved at random (a plateau), so proposals are
          aimed by detour (start->cell->door minus start->door; a
-         fruit at detour d is worth about 20.5-d cells if eaten).
+         fruit at detour d is worth about bonusCells-d cells).
          The slowest player's useless fruit moves to a cell whose
          detour makes it worth about the cells they are behind by;
          the fastest player's best fruit moves to a cell that
@@ -1065,7 +1086,7 @@ function balancedArenaLayout(n,seed,fruitMode,count){
           /* move the fruit that matters least/most: for the slowest
              player their biggest-detour fruit (currently useless),
              for the fastest their smallest-detour fruit (the one
-             handing them the free minus 5 seconds) */
+             handing them the free bonus seconds) */
           slot=0;
           for(var s7=1;s7<3;s7++){
             var dNew=detourOf(fruitIdx[owner][s7],doors[owner]);
@@ -1076,12 +1097,12 @@ function balancedArenaLayout(n,seed,fruitMode,count){
         oldCell=fruitIdx[owner][slot];
         newCell=-1;
         if(aimDown||aimUp){
-          var oldGain=Math.max(0,BONUS_FRUIT_CELLS-
+          var oldGain=Math.max(0,bonusCells-
                                detourOf(oldCell,doors[owner]));
           var wantGain=aimDown
             ? oldGain+(rs[owner]-aimLevel)
             : Math.max(0,oldGain-(aimLevel-rs[owner]));
-          var wantDetour=BONUS_FRUIT_CELLS-wantGain;
+          var wantDetour=bonusCells-wantGain;
           for(var tr2=0;tr2<16;tr2++){
             var c2=Math.floor(rnd()*N);
             if(used[c2])continue;
@@ -1232,7 +1253,7 @@ $("btn-enter").onclick=function(){
 function renderSoloSettings(){
   buildSeg("solo-size",SIZE_OPTS,function(){return soloSettings.size;},
     function(v){ soloSettings.size=v; renderSoloSettings(); });
-  buildSeg("solo-fruit",FRUIT_OPTS,function(){return soloSettings.fruit;},
+  buildSeg("solo-fruit",fruitOpts(soloSettings.size),function(){return soloSettings.fruit;},
     function(v){ soloSettings.fruit=v; renderSoloSettings(); });
 }
 renderSoloSettings();
@@ -1467,7 +1488,7 @@ function renderLobby(){
     function(v){ updateSettings({mode:v}); },dis);
   buildSeg("set-size",SIZE_OPTS,function(){return s.size;},
     function(v){ updateSettings({size:v}); },dis);
-  buildSeg("set-fruit",FRUIT_OPTS,function(){return s.fruit;},
+  buildSeg("set-fruit",fruitOpts(s.size),function(){return s.fruit;},
     function(v){ updateSettings({fruit:v}); },dis);
   var roundsVal=([1,3,5].indexOf(s.rounds)>=0)?s.rounds:3;
   $("set-rounds-val").textContent=roundsVal;
@@ -1578,7 +1599,8 @@ function progOf(p,round){
 function adjustedElapsed(cur,p,now){
   var raw=now-(cur.startAt||now);
   if(cur.settings&&cur.settings.fruit==="bonus"){
-    raw-=5000*(progOf(p,cur.round).fruit||0);
+    var bn=mazeSizeFor(cur.settings,cur.round||1);
+    raw-=bonusMsForSize(bn)*(progOf(p,cur.round).fruit||0);
   }
   return Math.max(0,raw);
 }
@@ -1706,9 +1728,10 @@ function setupGame(opts){
       "個（我嗰份 "+G.fruits.filter(function(f){return f.owner===G.myNum;}).length+" 個）");
   if(G.balance&&G.fruitMode==="bonus"){
     /* routes are actual fastest finishes in cells (fruits counted,
-       each -5 seconds); show them as seconds at full speed, with
-       the same 1-second floor the finish time itself has */
-    dbg("⚖️ 同場拉勻（連生果計實際時間：每樣-5秒，取最着數食法）"+
+       each minus this size's bonus seconds); show them as seconds
+       at full speed, with the same 1-second floor the finish has */
+    dbg("⚖️ 同場拉勻（連生果計實際時間："+G.n+"×"+G.n+"每樣-"+
+        bonusSecondsForSize(G.n)+"秒，取最着數食法）"+
         "：試咗 "+G.balance.tries+" 個候選迷宮，每人實際最快 "+
         G.balance.routes.map(function(r,i){
           var k=G.balance.bonusK?G.balance.bonusK[i]:0;
@@ -1743,7 +1766,9 @@ function startSolo(){
     seed:seed,round:soloRound,totalRounds:1,startAt:Date.now()+3600,
     myNum:1,playerCount:1,solo:true});
   $("chips").innerHTML="";
-  $("statusline").textContent="用下面操控杆推蟲仔，行去右上角金門！";
+  $("statusline").textContent="用下面操控杆推蟲仔，行去右上角金門！"+
+    (G.fruitMode==="bonus"
+      ? "（"+G.n+"×"+G.n+"，食生果每樣減 "+bonusSecondsForSize(G.n)+" 秒）" : "");
   showScreen("scr-game");
 }
 $("btn-solo-again").onclick=function(){
@@ -1937,7 +1962,7 @@ function draw(){
 }
 
 /* ---------- movement + collision ---------- */
-var BUG_R=0.3, BUG_SPEED=4.1; /* cells per second */
+var BUG_R=0.3; /* BUG_SPEED (cells/second) is defined with the settings */
 function segDist(px,py,s){
   var vx=s[2]-s[0], vy=s[3]-s[1];
   var len2=vx*vx+vy*vy||1;
@@ -2099,7 +2124,7 @@ function syncPos(now){
 function onFinish(raw){
   G.finished=true;
   resetJoy(); G.target=null;
-  var ms=(G.fruitMode==="bonus")?Math.max(1000,raw-5000*G.fruitGot):raw;
+  var ms=(G.fruitMode==="bonus")?Math.max(1000,raw-bonusMsForSize(G.n)*G.fruitGot):raw;
   G.finishMs=ms;
   sndWin();
   if(navigator.vibrate) navigator.vibrate(120);
@@ -2108,7 +2133,8 @@ function onFinish(raw){
     G.active=false;
     var txt="⏱️ "+fmtMs(ms);
     if(G.fruitMode==="bonus"&&G.fruitGot>0)
-      txt+="（原本 "+fmtMs(raw)+"，食咗 "+G.fruitGot+" 樣生果減 "+(G.fruitGot*5)+" 秒）";
+      txt+="（原本 "+fmtMs(raw)+"，食咗 "+G.fruitGot+" 樣生果減 "+
+        (G.fruitGot*bonusSecondsForSize(G.n))+" 秒）";
     if(G.fruitMode==="must") txt+=" 🍌🍊🍎 食齊晒！";
     $("solo-result-body").textContent=txt;
     showScreen("scr-solo-result");
@@ -2131,7 +2157,7 @@ function checkFruitAndDoor(now){
       f.got=true; G.fruitGot++;
       sndFruit(); updateFruitHud();
       dbg("食到生果 "+f.e+"（"+G.fruitGot+"/3）");
-      if(G.fruitMode==="bonus") toast(f.e+" 食到！減 5 秒");
+      if(G.fruitMode==="bonus") toast(f.e+" 食到！減 "+bonusSecondsForSize(G.n)+" 秒");
       else if(G.fruitGot>=3) toast("🍌🍊🍎 食齊晒，門開咗！");
       else toast(f.e+" 食到！仲差 "+(3-G.fruitGot)+" 樣");
       syncProg(false);
@@ -2173,7 +2199,7 @@ function loop(ts){
     cd.style.display="none";
     if(!G.finished){
       var raw=now-G.startAt;
-      var shown=(G.fruitMode==="bonus")?Math.max(0,raw-5000*G.fruitGot):raw;
+      var shown=(G.fruitMode==="bonus")?Math.max(0,raw-bonusMsForSize(G.n)*G.fruitGot):raw;
       $("timer").textContent=fmtMs(shown);
     }else{
       $("timer").textContent=fmtMs(G.finishMs);
@@ -2235,9 +2261,13 @@ function statusForGame(){
     $("statusline").textContent="你係 "+G.myNum+" 號"+COLORS[(G.myNum-1)%COLORS.length].name+
       "色蟲，去 "+G.myNum+" 號門口！"+
       (G.fruitMode==="none"?"":"只食"+COLORS[(G.myNum-1)%COLORS.length].name+"色光圈生果")+
+      (G.fruitMode==="bonus"
+        ? "，每樣減 "+bonusSecondsForSize(G.n)+" 秒" : "")+
       "，用操控杆推";
   else
-    $("statusline").textContent="用下面操控杆推蟲仔，鬥快去右上角金門！";
+    $("statusline").textContent="用下面操控杆推蟲仔，鬥快去右上角金門！"+
+      (G.fruitMode==="bonus"
+        ? "（"+G.n+"×"+G.n+"，食生果每樣減 "+bonusSecondsForSize(G.n)+" 秒）" : "");
 }
 function onRoom(r){
   if(leaving) return;

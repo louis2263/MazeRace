@@ -257,7 +257,7 @@ table.board td.r,table.board th.r{text-align:right;font-variant-numeric:tabular-
 
 <script>
 "use strict";
-var VERSION = "v2026.12.29.2";
+var VERSION = "v2026.12.30.1";
 var MAX_PLAYERS = 8;
 function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,function(c){
@@ -631,7 +631,11 @@ function startCellFor(mode,n){
                  cells at full speed). Eating
                  nothing is one of the options, so a fruit placed
                  far off a player's route simply does not count.
-     none mode:  start -> own door
+     none mode:  start -> own door. With no fruit to move, the door
+                 set is the only lever, so this mode searches more
+                 candidate mazes (a fixed 40) and ranks door sets
+                 by route spread first, keeping the route length
+                 near the usual length for the board size.
    Everything is derived only from the shared round seed, the maze
    size, the fruit mode and the player count, with a FIXED search
    budget (never a time budget), so every phone computes the
@@ -746,12 +750,21 @@ function arenaDoorOptions(n,count,dist,baseSpots){
     return opts;
   });
 }
-/* None mode: the door IS the whole route, so choose a set of
-   separated perimeter door cells whose distances from the centre
-   are as equal as possible (and near the usual route length, so the
-   race does not shrink), then label them for the players whose
-   original spots they are nearest to. */
-function pickDoorSet(n,count,dist,typical){
+/* Choose a set of separated perimeter door cells whose distances
+   from the centre are as equal as possible (and near the usual
+   route length, so the race does not shrink), then label them for
+   the players whose original spots they are nearest to.
+   Bonus mode uses this only as its starting door set and keeps the
+   original scoring. None mode (spreadFirst) has no fruit to move,
+   so the door set IS the whole balancing: route spread ranks
+   first, nearness to the original spots drops to a tiebreak, and
+   the mean route length is kept near the usual length by a soft
+   band (0.8-1.35x typical; shorter than that is penalised harder
+   than longer, because a too-short race separates nobody). The
+   weights keep one cell of spread (10000) above every tiebreak
+   combined, so only the length band and door separation can trade
+   against spread, and only by a fraction of a cell per cell. */
+function pickDoorSet(n,count,dist,typical,spreadFirst){
   var per=perimeterCells(n),spots=doorCellsFor("arena",n,count),i,j;
   var spotIdx=spots.map(function(s){
     for(var t=0;t<per.length;t++)
@@ -769,7 +782,7 @@ function pickDoorSet(n,count,dist,typical){
   });
   var minSep=Math.max(2,Math.floor(per.length/count/2));
   function scoreSet(set){
-    var mn=1000000000,mx=-1,sum=0,dev=0,sepPen=0,nearSum=0,a,b;
+    var mn=1000000000,mx=-1,sum=0,dev=0,sepShort=0,nearSum=0,a,b;
     for(a=0;a<count;a++){
       mn=Math.min(mn,set[a].d);mx=Math.max(mx,set[a].d);
       sum+=set[a].d;nearSum+=set[a].near;
@@ -778,10 +791,17 @@ function pickDoorSet(n,count,dist,typical){
     for(a=0;a<count;a++)dev+=Math.abs(set[a].d-mean);
     for(a=0;a<count;a++)for(b=a+1;b<count;b++){
       var d=circ(set[a].pi,set[b].pi);
-      if(d<minSep)sepPen+=(minSep-d)*160;
+      if(d<minSep)sepShort+=(minSep-d);
+    }
+    if(spreadFirst){
+      var tooShort=Math.max(0,typical*0.8-mean);
+      var tooLong=Math.max(0,mean-typical*1.35);
+      return (mx-mn)*10000+tooShort*8000+tooLong*3000+
+             sepShort*4000+dev*20+
+             Math.abs(mean-typical)*80+nearSum*5;
     }
     return Math.max(0,(mx-mn)-8)*1000+(mx-mn)*70+dev*10+
-           Math.abs(mean-typical)*22+sepPen+nearSum*4;
+           Math.abs(mean-typical)*22+sepShort*160+nearSum*4;
   }
   var seen={},targets=[];
   for(i=0;i<cells.length;i++){
@@ -791,15 +811,20 @@ function pickDoorSet(n,count,dist,typical){
     }
   }
   targets.push(Math.round(typical));
+  /* spreadFirst: build candidate sets by distance closeness almost
+     alone (nearness to the original spot is only a tiebreak), and
+     never let two doors sit closer than half the ideal separation */
+  var nearW=spreadFirst?0.15:1.2;
+  var sepFallback=spreadFirst?Math.max(2,Math.ceil(minSep/2)):2;
   var best=null;
   for(var ti=0;ti<targets.length;ti++){
     var T=targets[ti];
-    var sepReqs=(minSep>2)?[minSep,2]:[minSep];
+    var sepReqs=(minSep>sepFallback)?[minSep,sepFallback]:[minSep];
     for(var si=0;si<sepReqs.length;si++){
       var sepReq=sepReqs[si];
       var sorted=cells.slice().sort(function(a,b){
-        var ka=Math.abs(a.d-T)+a.near*1.2;
-        var kb=Math.abs(b.d-T)+b.near*1.2;
+        var ka=Math.abs(a.d-T)+a.near*nearW;
+        var kb=Math.abs(b.d-T)+b.near*nearW;
         return (ka-kb)||(a.pi-b.pi);
       });
       var set=[];
@@ -844,7 +869,7 @@ function pickDoorSet(n,count,dist,typical){
     doors:assign.map(function(c){return {x:c.x,y:c.y};}),
     routes:routes,
     spread:Math.max.apply(null,routes)-Math.min.apply(null,routes),
-    score:best.score+dp[M-1]*3
+    score:best.score+dp[M-1]*(spreadFirst?2:3)
   };
 }
 function balancedArenaLayout(n,seed,fruitMode,count){
@@ -874,19 +899,17 @@ function balancedArenaLayout(n,seed,fruitMode,count){
             bonusK:bonusK0,spread:0,tries:1};
   }
   if(fruitMode==="none"){
-    for(k=0;k<12;k++){
+    /* fixed budget of 40 candidate mazes from the shared seed (no
+       early exit, never a clock), so every phone tries the same
+       40 and keeps the same spread-first door set */
+    for(k=0;k<40;k++){
       tries++;
       var cs=hashSeed(seed,k),maze=genMaze(n,cs);
       var dist=bfsDist(maze,start.x,start.y);
-      var pick=pickDoorSet(n,count,dist,typicalDoor);
+      var pick=pickDoorSet(n,count,dist,typicalDoor,true);
       var cand={maze:maze,seed:cs,doors:pick.doors,routes:pick.routes,
                 spread:pick.spread,score:pick.score};
       if(!best||cand.score<best.score)best=cand;
-      var bestMean=0;
-      for(i=0;i<count;i++)bestMean+=best.routes[i];
-      bestMean/=count;
-      if(best.spread<=6&&
-         Math.abs(bestMean-typicalDoor)<=typicalDoor*0.35)break;
     }
     best.tries=tries;
     best.fruits=[];
@@ -1740,9 +1763,16 @@ function setupGame(opts){
         }).join("、")+
         "，最長減最短差=約"+(G.balance.spread/BUG_SPEED).toFixed(1)+
         "秒（"+G.balance.spread+"格，目標≤約1秒）");
+  }else if(G.balance&&G.fruitMode==="none"){
+    dbg("⚖️ 同場拉勻（冇生果，出發→自己門，路線差行先揀門位）"+
+        "：試咗 "+G.balance.tries+" 個候選迷宮，最短路線 "+
+        G.balance.routes.map(function(r,i){
+          return (i+1)+"號="+r+"格";
+        }).join("、")+
+        "，最長減最短差="+G.balance.spread+"格（約"+
+        (G.balance.spread/BUG_SPEED).toFixed(1)+"秒）");
   }else if(G.balance){
-    dbg("⚖️ 同場拉勻（"+(G.fruitMode==="must"
-        ?"出發→自己三生果最佳次序→自己門":"出發→自己門")+
+    dbg("⚖️ 同場拉勻（出發→自己三生果最佳次序→自己門"+
         "）：試咗 "+G.balance.tries+" 個候選迷宮，最短路線 "+
         G.balance.routes.map(function(r,i){
           return (i+1)+"號="+r+"格";

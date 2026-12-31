@@ -14,10 +14,10 @@
 html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);
  overscroll-behavior:none;overscroll-behavior-y:none;
  font-family:"PingFang HK","PingFang TC","Microsoft JhengHei",system-ui,sans-serif}
-body{padding-bottom:calc(52px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+body{padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
 /* playing: lock the page so a drag can never scroll / pull / swipe out */
 body.playing{overflow:hidden;height:100dvh;padding-bottom:0;position:fixed;inset:0;width:100%}
-body.playing .wrap{height:100%;padding:10px 10px calc(54px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+body.playing .wrap{height:100%;padding:10px 10px calc(22px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
 #scr-game.on{display:flex;flex-direction:column;height:100%;min-height:0;
  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 button{font-family:inherit;cursor:pointer;border:none;border-radius:14px;min-height:48px;
@@ -113,21 +113,18 @@ table.board{width:100%;border-collapse:collapse;font-size:16px}
 table.board td,table.board th{padding:9px 6px;border-bottom:1px solid rgba(255,255,255,.12);text-align:left}
 table.board td.r,table.board th.r{text-align:right;font-variant-numeric:tabular-nums}
 .winner{text-align:center;font-size:26px;font-weight:900;color:var(--gold);margin:8px 0 2px;line-height:1.4}
-#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(110px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(64px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
  background:rgba(4,20,10,.95);color:var(--txt);border:1px solid var(--gold);border-radius:999px;
  padding:10px 20px;font-weight:800;font-size:16px;z-index:70;display:none;max-width:92vw;text-align:center}
-/* debug + version */
-#debugbar{position:fixed;left:0;right:0;bottom:0;z-index:80;background:rgba(4,18,9,.97);
- border-top:1px solid var(--line);padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
-#debug-head{display:flex;align-items:center;gap:8px;padding:4px 10px;min-height:44px}
-#debug-head .t{flex:1;min-width:0;font-weight:800;color:var(--mut)}
-#debug-head button{min-height:36px;padding:3px 12px;font-size:13px;border-radius:9px;
- background:var(--panel2);color:var(--txt);border:1px solid var(--line)}
-#debug-log{display:none;max-height:30vh;overflow:auto;white-space:pre-wrap;word-break:break-all;
- font-size:12px;color:#c8e6c9;padding:6px 10px;font-family:ui-monospace,monospace}
-#debugbar.open #debug-log{display:block}
+/* on-screen error banner + version */
+#error-banner{position:fixed;left:10px;right:10px;z-index:90;display:none;
+ top:calc(10px + env(safe-area-inset-top,0px));background:#5c1408;color:#ffe0d6;
+ border:1px solid #ff8a65;border-radius:14px;padding:10px 48px 10px 14px;
+ font-weight:700;font-size:15px;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+#error-banner button{position:absolute;right:6px;top:50%;transform:translateY(-50%);
+ min-height:36px;min-width:36px;padding:2px 8px;background:transparent;color:#ffe0d6;font-size:18px}
 #version{position:fixed;right:10px;z-index:79;color:rgba(255,247,224,.6);font-size:12px;
- bottom:calc(48px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
+ bottom:calc(6px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
 </style>
 </head>
 <body>
@@ -245,19 +242,11 @@ table.board td.r,table.board th.r{text-align:right;font-variant-numeric:tabular-
 
 <div id="toast"></div>
 <div id="version"></div>
-<div id="debugbar">
-  <div id="debug-head">
-    <div class="t">🐛 Debug</div>
-    <button id="btn-debug-copy">複製</button>
-    <button id="btn-debug-clear">清除</button>
-    <button id="btn-debug-toggle">展開</button>
-  </div>
-  <div id="debug-log"></div>
-</div>
+<div id="error-banner" role="alert"><span id="error-banner-text"></span><button id="btn-error-close" aria-label="關閉錯誤訊息">✕</button></div>
 
 <script>
 "use strict";
-var VERSION = "v2026.12.30.1";
+var VERSION = "v2026.12.31.1";
 var MAX_PLAYERS = 8;
 function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,function(c){
@@ -269,26 +258,24 @@ function fmtMs(ms){
   return m+":"+(s<10?"0":"")+s+"."+t;
 }
 
-/* ---------- debug ---------- */
-var logLines=[];
+/* ---------- logging (console only) + on-screen errors ---------- */
+function showError(msg){
+  var b=$("error-banner"), t=$("error-banner-text");
+  if(!b||!t) return;
+  if(b.style.display==="block"&&t.textContent===msg) return;
+  t.textContent=msg; b.style.display="block";
+}
+$("btn-error-close").onclick=function(){ $("error-banner").style.display="none"; };
 function dbg(msg){
   var line=new Date().toLocaleTimeString("zh-HK",{hour12:false})+" "+msg;
-  logLines.push(line); if(logLines.length>300) logLines.shift();
-  var el=$("debug-log"); if(el) el.textContent=logLines.join("\n");
-  if(el) el.scrollTop=el.scrollHeight;
   try{ console.log(line); }catch(e){}
+  if(String(msg).indexOf("❌")===0) showError(msg);
 }
-$("btn-debug-toggle").onclick=function(){
-  var open=$("debugbar").classList.toggle("open");
-  this.textContent=open?"收起":"展開";
-};
-$("btn-debug-clear").onclick=function(){ logLines=[]; $("debug-log").textContent=""; };
-$("btn-debug-copy").onclick=function(){
-  var txt=logLines.join("\n");
-  if(navigator.clipboard) navigator.clipboard.writeText(txt).then(function(){ toast("已複製 debug"); });
-};
 $("version").textContent=VERSION;
 window.addEventListener("error",function(e){ dbg("❌ 頁面錯誤："+(e.message||e.type)); });
+window.addEventListener("unhandledrejection",function(e){
+  var r=e&&e.reason; dbg("❌ 未處理錯誤："+((r&&r.message)||r||"unknown"));
+});
 
 var toastTimer=null;
 function toast(msg){
@@ -1236,8 +1223,6 @@ if(window.ResizeObserver){
 /* while playing, no touch drag may scroll/pull the page out of the game */
 document.addEventListener("touchmove",function(ev){
   if(!document.body.classList.contains("playing")) return;
-  var t=ev.target;
-  if(t&&t.closest&&t.closest("#debug-log")) return;
   ev.preventDefault();
 },{passive:false});
 document.addEventListener("gesturestart",function(ev){
